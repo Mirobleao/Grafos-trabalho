@@ -1,6 +1,5 @@
 #include "SeedGenerator.hpp"
 
-#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -26,12 +25,13 @@ std::vector<Seed> generateGridSeeds(
 
     // Quantas colunas e linhas de células cabem na imagem.
     // Nunca menos que 1, e nunca mais que um por pixel.
-    int columns = std::clamp(
-        static_cast<int>(std::lround(width / spacing)), 1, width
-    );
-    int rows = std::clamp(
-        static_cast<int>(std::lround(height / spacing)), 1, height
-    );
+    int columns = static_cast<int>(width / spacing + 0.5);
+    int rows = static_cast<int>(height / spacing + 0.5);
+
+    if (columns < 1) columns = 1;
+    if (columns > width) columns = width;
+    if (rows < 1) rows = 1;
+    if (rows > height) rows = height;
 
     std::vector<Seed> seeds;
     seeds.reserve(static_cast<std::size_t>(columns) * rows);
