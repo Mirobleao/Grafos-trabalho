@@ -2,114 +2,99 @@
 #include "Graph.hpp"
 #include "IFT.hpp"
 #include "SeedGenerator.hpp"
+#include "SegmentationUtils.hpp"
 
-#include <chrono>
+#include <algorithm>
 #include <iostream>
 #include <string>
 #include <vector>
 
-// Pinta cada região com a cor média dos seus pixels (mesma regra do relatório)
-Image paintByMeanColor(
+// Parametros dos experimentos
+const int NUM_SEEDS = 300;
+const Neighborhood NEIGHBORHOOD = Neighborhood::Eight;
+
+// Roda a IFT em um grafo com uma funcao de custo e salva os resultados.
+//   costName: "max" ou "sum" (usado no nome dos arquivos)
+void runIFT(
     const Image& image,
-    const std::vector<int>& labels,
-    int segmentCount
-) {
-    int width = image.width();
-    int height = image.height();
-
-    // Soma das cores (B, G, R) e quantidade de pixels de cada região
-    std::vector<cv::Vec3d> sum(segmentCount, cv::Vec3d(0, 0, 0));
-    std::vector<int> count(segmentCount, 0);
-
-    for (int y = 0; y < height; y++) {
-        for (int x = 0; x < width; x++) {
-            int label = labels[y * width + x];
-            cv::Vec3b color = image.colorAt(x, y);
-
-            sum[label] += cv::Vec3d(color[0], color[1], color[2]);
-            count[label]++;
-        }
-    }
-
-    // Cada pixel recebe a média da sua região
-    cv::Mat painted(height, width, CV_8UC3);
-
-    for (int y = 0; y < height; y++) {
-        for (int x = 0; x < width; x++) {
-            int label = labels[y * width + x];
-            cv::Vec3d mean = sum[label] / count[label];
-
-            painted.at<cv::Vec3b>(y, x) = cv::Vec3b(
-                cvRound(mean[0]),
-                cvRound(mean[1]),
-                cvRound(mean[2])
-            );
-        }
-    }
-
-    return Image(painted);
-}
-
-// Segmenta uma imagem com a IFT e salva o resultado em data/output/ift/<tipo>/
-// name: nome da imagem (ex: "xicara")
-// type: pasta de entrada, "colored" ou "grayscale"
-void segmentImage(
+    const Graph& graph,
+    const std::vector<Seed>& seeds,
+    PathCost pathCost,
+    const std::string& costName,
     const std::string& name,
-    const std::string& type,
-    int numSeeds,
-    PathCost pathCost
+    const std::string& type
 ) {
-    // 1. Carregar a imagem e montar o grafo (vizinhança 4, como no relatório)
-    Image image("../data/input/" + type + "/" + name + ".png");
-    Graph graph(image, Neighborhood::Four);
+    const std::string outputDir = "../data/output/" + type + "/";
 
-    // 2. Gerar as sementes em grade
-    std::vector<Seed> seeds = generateGridSeeds(
-        graph.getWidth(),
-        graph.getHeight(),
-        numSeeds
-    );
-
-    // 3. Rodar a IFT e medir o tempo
+    // Executar a IFT: cada pixel recebe o rotulo da semente que o alcanca
     IFT ift;
 
-    auto start = std::chrono::steady_clock::now();
     std::vector<int> labels = ift.segment(graph, seeds, pathCost);
-    auto end = std::chrono::steady_clock::now();
 
-    double seconds = std::chrono::duration<double>(end - start).count();
+    int segmentCount = *std::max_element(labels.begin(), labels.end()) + 1;
 
-    // 4. Cada semente gera uma região
-    int segmentCount = seeds.size();
+    SegmentationUtils::colorizeLabels(
+        labels, graph.getWidth(), graph.getHeight()
+    ).save(outputDir + "ift_" + name + "_" + costName + ".png");
 
-    // 5. Pintar as regiões pela cor média
-    Image segmented = paintByMeanColor(image, labels, segmentCount);
+    SegmentationUtils::drawBoundaries(
+        image, labels, NEIGHBORHOOD
+    ).save(outputDir + "ift_" + name + "_" + costName + "_boundaries.png");
 
-    // 6. Salvar (as pastas data/output/ift/colored e grayscale precisam existir)
-    std::string file = "../data/output/ift/" + type + "/" + name + "_"
-                     + std::to_string(numSeeds) + "sementes.png";
-
-    segmented.save(file);
-
-    std::cout << "=== IFT " << name << " (" << type << ") ===\n";
-    std::cout << "Sementes pedidas: " << numSeeds << '\n';
+    std::cout << "\n=== IFT (f_" << costName << ") ===\n";
     std::cout << "Segmentos encontrados: " << segmentCount << '\n';
-    std::cout << "Tempo da IFT: " << seconds << " s\n";
-    std::cout << "Imagem salva em " << file << "\n\n";
 }
 
-int main() {
+// Executa a IFT em uma imagem, com as duas funcoes de custo.
+//   name: nome do arquivo sem extensao (ex.: "frutas")
+//   type: "colored" ou "grayscale"
+void processImage(const std::string& name, const std::string& type) {
+
+    const std::string inputPath = "../data/input/" + type + "/" + name + ".png";
+
+    std::cout << "\n########## " << name << " (" << type << ") ##########\n";
+
+    // 1. Carregar a imagem e construir o grafo.
+    Image image(inputPath);
+    Graph graph(image, NEIGHBORHOOD);
+
+    std::cout << "Vertices: " << graph.getVertexCount() << '\n';
+    std::cout << "Arestas: " << graph.getEdgeCount() << '\n';
+
+    // 2. Gerar as sementes em grade.
+    std::vector<Seed> seeds = generateGridSeeds(
+        graph.getWidth(), graph.getHeight(), NUM_SEEDS
+    );
+
+    std::cout << "Sementes pedidas: " << NUM_SEEDS
+              << ", geradas: " << seeds.size() << '\n';
+
+    // 3. IFT com f_max e com f_sum.
+    runIFT(image, graph, seeds, PathCost::Max, "max", name, type);
+    runIFT(image, graph, seeds, PathCost::Sum, "sum", name, type);
+
+    std::cout << "Resultados salvos em data/output/" << type << "/\n";
+}
+
+// Uso: ./IFTSegmentation [nome1 nome2 ...]
+// Sem argumentos, processa a imagem "frutas".
+int main(int argc, char** argv) {
+
+    std::vector<std::string> names;
+
+    for (int i = 1; i < argc; i++) {
+        names.emplace_back(argv[i]);
+    }
+
+    if (names.empty()) {
+        names.emplace_back("frutas");
+    }
 
     try {
-        // Parâmetros do experimento do relatório: mude aqui para testar outros
-        std::string name = "xicara";
-        PathCost pathCost = PathCost::Sum;
-
-        // A mesma imagem, colorida e em tons de cinza, com 200 e 1000 sementes
-        segmentImage(name, "colored", 200, pathCost);
-        segmentImage(name, "colored", 1000, pathCost);
-        segmentImage(name, "grayscale", 200, pathCost);
-        segmentImage(name, "grayscale", 1000, pathCost);
+        for (const std::string& name : names) {
+            processImage(name, "colored");
+            processImage(name, "grayscale");
+        }
 
     } catch (const std::exception& e) {
         std::cerr << "Erro: " << e.what() << '\n';
