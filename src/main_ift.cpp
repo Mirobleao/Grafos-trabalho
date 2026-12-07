@@ -2,15 +2,56 @@
 #include "Graph.hpp"
 #include "IFT.hpp"
 #include "SeedGenerator.hpp"
-#include "SegmentationUtils.hpp"
 
-#include <algorithm>
+#include <chrono>
 #include <iostream>
 #include <string>
 #include <vector>
 
+// Pinta cada região com a cor média dos seus pixels (mesma regra do relatório)
+Image paintByMeanColor(
+    const Image& image,
+    const std::vector<int>& labels,
+    int segmentCount
+) {
+    int width = image.width();
+    int height = image.height();
+
+    // Soma das cores (B, G, R) e quantidade de pixels de cada região
+    std::vector<cv::Vec3d> sum(segmentCount, cv::Vec3d(0, 0, 0));
+    std::vector<int> count(segmentCount, 0);
+
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            int label = labels[y * width + x];
+            cv::Vec3b color = image.colorAt(x, y);
+
+            sum[label] += cv::Vec3d(color[0], color[1], color[2]);
+            count[label]++;
+        }
+    }
+
+    // Cada pixel recebe a média da sua região
+    cv::Mat painted(height, width, CV_8UC3);
+
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            int label = labels[y * width + x];
+            cv::Vec3d mean = sum[label] / count[label];
+
+            painted.at<cv::Vec3b>(y, x) = cv::Vec3b(
+                cvRound(mean[0]),
+                cvRound(mean[1]),
+                cvRound(mean[2])
+            );
+        }
+    }
+
+    return Image(painted);
+}
+
 // Segmenta uma imagem com a IFT e salva o resultado em data/output/ift/<tipo>/
-// name: nome da imagem (ex: "frutas")
+// name: nome da imagem (ex: "xicara")
 // type: pasta de entrada, "colored" ou "grayscale"
 void segmentImage(
     const std::string& name,
@@ -18,11 +59,9 @@ void segmentImage(
     int numSeeds,
     PathCost pathCost
 ) {
-    std::string costName = (pathCost == PathCost::Max) ? "max" : "sum";
-
-    // 1. Carregar a imagem e montar o grafo (vizinhança 8, igual aos outros métodos)
+    // 1. Carregar a imagem e montar o grafo (vizinhança 4, como no relatório)
     Image image("../data/input/" + type + "/" + name + ".png");
-    Graph graph(image, Neighborhood::Eight);
+    Graph graph(image, Neighborhood::Four);
 
     // 2. Gerar as sementes em grade
     std::vector<Seed> seeds = generateGridSeeds(
@@ -31,52 +70,46 @@ void segmentImage(
         numSeeds
     );
 
-    // 3. Rodar a IFT
+    // 3. Rodar a IFT e medir o tempo
     IFT ift;
+
+    auto start = std::chrono::steady_clock::now();
     std::vector<int> labels = ift.segment(graph, seeds, pathCost);
+    auto end = std::chrono::steady_clock::now();
 
-    // 4. Contar os segmentos (cada semente gera uma região)
-    int segmentCount = *std::max_element(labels.begin(), labels.end()) + 1;
+    double seconds = std::chrono::duration<double>(end - start).count();
 
-    // 5. Colorir as regiões e desenhar as fronteiras sobre a imagem original
-    Image segmented = SegmentationUtils::colorizeLabels(
-        labels,
-        graph.getWidth(),
-        graph.getHeight()
-    );
-    Image boundaries = SegmentationUtils::drawBoundaries(
-        image,
-        labels,
-        Neighborhood::Eight
-    );
+    // 4. Cada semente gera uma região
+    int segmentCount = seeds.size();
+
+    // 5. Pintar as regiões pela cor média
+    Image segmented = paintByMeanColor(image, labels, segmentCount);
 
     // 6. Salvar (as pastas data/output/ift/colored e grayscale precisam existir)
-    std::string base = "../data/output/ift/" + type + "/" + name + "_" + std::to_string(seeds.size())
-                     + "seeds_" + costName;
+    std::string file = "../data/output/ift/" + type + "/" + name + "_"
+                     + std::to_string(numSeeds) + "sementes.png";
 
-    segmented.save(base + ".png");
-    boundaries.save(base + "_boundaries.png");
+    segmented.save(file);
 
     std::cout << "=== IFT " << name << " (" << type << ") ===\n";
-    std::cout << "Funcao de custo: f_" << costName << '\n';
-    std::cout << "Vertices: " << graph.getVertexCount() << '\n';
-    std::cout << "Sementes: " << seeds.size() << '\n';
+    std::cout << "Sementes pedidas: " << numSeeds << '\n';
     std::cout << "Segmentos encontrados: " << segmentCount << '\n';
-    std::cout << "Imagem salva em " << base << ".png\n\n";
+    std::cout << "Tempo da IFT: " << seconds << " s\n";
+    std::cout << "Imagem salva em " << file << "\n\n";
 }
 
 int main() {
 
     try {
-        // Parâmetros do experimento: mude aqui para testar outros valores
-        std::string name = "frutas";
-        int numSeeds = 300;
+        // Parâmetros do experimento do relatório: mude aqui para testar outros
+        std::string name = "xicara";
+        PathCost pathCost = PathCost::Sum;
 
-        // A mesma imagem, colorida e em tons de cinza, com as duas funções de custo
-        segmentImage(name, "colored", numSeeds, PathCost::Max);
-        segmentImage(name, "colored", numSeeds, PathCost::Sum);
-        segmentImage(name, "grayscale", numSeeds, PathCost::Max);
-        segmentImage(name, "grayscale", numSeeds, PathCost::Sum);
+        // A mesma imagem, colorida e em tons de cinza, com 200 e 1000 sementes
+        segmentImage(name, "colored", 200, pathCost);
+        segmentImage(name, "colored", 1000, pathCost);
+        segmentImage(name, "grayscale", 200, pathCost);
+        segmentImage(name, "grayscale", 1000, pathCost);
 
     } catch (const std::exception& e) {
         std::cerr << "Erro: " << e.what() << '\n';
@@ -84,4 +117,4 @@ int main() {
     }
 
     return 0;
-} 
+}
